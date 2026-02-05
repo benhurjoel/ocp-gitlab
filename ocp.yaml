@@ -1,0 +1,134 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: gitlab-runners
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: gitlab-runner
+  namespace: gitlab-runners
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: gitlab-runner
+  namespace: gitlab-runners
+rules:
+  - apiGroups: [""]
+    resources:
+      [
+        "pods",
+        "pods/exec",
+        "pods/log",
+        "secrets",
+        "configmaps",
+        "serviceaccounts",
+        "services",
+        "events",
+      ]
+    verbs: ["get", "list", "watch", "create", "delete", "update", "patch"]
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "watch", "create", "delete", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: gitlab-runner
+  namespace: gitlab-runners
+subjects:
+  - kind: ServiceAccount
+    name: gitlab-runner
+    namespace: gitlab-runners
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: gitlab-runner
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: gitlab-runner-secret
+  namespace: gitlab-runners
+type: Opaque
+stringData:
+  runner-token: "RUNNER_TOKEN"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gitlab-runner-config
+  namespace: gitlab-runners
+data:
+  config.toml: |
+    concurrent = 10
+    check_interval = 3
+
+    [[runners]]
+      name = "RUNNER_NAME"
+      url = "GITLAB_URL"
+      token = "RUNNER_TOKEN"
+      executor = "kubernetes"
+      tls_verify = false
+
+      [runners.kubernetes]
+        namespace = "gitlab-runners"
+        image = "alpine:3.19"
+        service_account = "gitlab-runner"
+        poll_timeout = 600
+        helper_image = "registry.gitlab.com/gitlab-org/gitlab-runner/gitlab-runner-helper:x86_64-latest"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gitlab-runner
+  namespace: gitlab-runners
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: gitlab-runner
+  template:
+    metadata:
+      labels:
+        app: gitlab-runner
+    spec:
+      serviceAccountName: gitlab-runner
+      containers:
+        - name: gitlab-runner
+          image: registry.gitlab.com/gitlab-org/gitlab-runner:alpine
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: CI_SERVER_URL
+              value: "GITLAB_URL"
+          volumeMounts:
+            - name: config
+              mountPath: /etc/gitlab-runner
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+      volumes:
+        - name: config
+          configMap:
+            name: gitlab-runner-config
+---
+apiVersion: k8s.ovn.org/v1
+kind: EgressFirewall
+metadata:
+  name: gitlab-runner-egress
+  namespace: gitlab-runners
+spec:
+  egress:
+    - type: Allow
+      to:
+        dnsName: GITLAB_FQDN
+    # Optional: allow DNS if you want to be explicit
+    - type: Allow
+      to:
+        dnsName: openshift-dns.openshift-dns.svc.cluster.local
+    - type: Deny
+      to:
+        cidrSelector: 0.0.0.0/0
